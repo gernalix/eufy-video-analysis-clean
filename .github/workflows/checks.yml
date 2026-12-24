@@ -1,0 +1,51 @@
+name: Source checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy:
+    name: Check tracked files and scan public history
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Confirm checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check the published source boundary
+        run: python3 -IB .github/ci/source.py
+      - name: Scan commit history with redacted output
+        run: python3 -IB .github/ci/tool.py gitleaks git --log-opts=HEAD --redact=100 --ignore-gitleaks-allow --no-banner --no-color .
+
+  lint:
+    name: Check workflows and Python syntax
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Confirm checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validate workflows
+        run: python3 -IB .github/ci/tool.py actionlint -color
+      - name: Check for Python syntax and name errors
+        run: python3 -IB .github/ci/tool.py ruff check --no-cache --target-version py311 --select E9,F63,F7,F82 . .github/ci

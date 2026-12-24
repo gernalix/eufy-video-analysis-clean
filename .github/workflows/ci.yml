@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Confirm checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '${{ matrix.python }}'
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0
+      - name: Run tests with synthetic fixtures
+        run: |
+          umask 077
+          HOME="$(mktemp -d)"
+          export HOME
+          export XDG_STATE_HOME="$HOME/state" XDG_CONFIG_HOME="$HOME/config"
+          PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+
+  integration:
+    name: Check public entry points
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Confirm checked-out revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install runtime dependencies for local pose analysis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0t64 libportaudio2
+          python3 -m pip install --only-binary=:all: -r requirements.txt
+          python3 -m pip check
+      - name: Import the pose API and verify the analysis entry points
+        run: |
+          umask 077
+          area="$(mktemp -d)"
+          export EUFY_ANALYSIS_ROOT="$area" EUFY_VIDEO_DIR="$area"
+          install -m 600 examples/analysis-config.example.json "$area/analysis-config.json"
+          python3 -B -c 'import cv2, mediapipe as mp; assert cv2.__version__ and mp.tasks.vision.PoseLandmarker'
+          python3 -B src/continuity.py --directory "$area"
+          test -s "$area/analysis/continuity.html"
+          python3 -B src/review.py --help >/dev/null
+          python3 -B src/activity.py --help >/dev/null
