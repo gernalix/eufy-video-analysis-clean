@@ -37,6 +37,10 @@ jobs:
       - name: Install test dependencies
         run: |
           python3 -m pip install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run tests with synthetic fixtures
         run: |
           umask 077
@@ -63,7 +67,7 @@ jobs:
       - name: Install runtime dependencies for local pose analysis
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0t64 libportaudio2
+          sudo apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0t64 libportaudio2 pulseaudio pulseaudio-utils
           python3 -m pip install --only-binary=:all: -r requirements.txt
           python3 -m pip check
       - name: Import the pose API and verify the analysis entry points
@@ -72,6 +76,17 @@ jobs:
           area="$(mktemp -d)"
           export EUFY_ANALYSIS_ROOT="$area" EUFY_VIDEO_DIR="$area"
           install -m 600 examples/analysis-config.example.json "$area/analysis-config.json"
+          export PULSE_SERVER="unix:$area/pulse.sock"
+          pulseaudio --daemonize=no --exit-idle-time=-1 --log-target=stderr -n \
+            -L "module-native-protocol-unix socket=$area/pulse.sock" \
+            -L "module-null-sink sink_name=ci" > "$area/pulse.log" 2>&1 &
+          pulse_pid=$!
+          trap 'kill "$pulse_pid" 2>/dev/null || true' EXIT
+          for _ in {1..50}; do
+            if pactl info >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          pactl info >/dev/null
           python3 -B -c 'import cv2, mediapipe as mp; assert cv2.__version__ and mp.tasks.vision.PoseLandmarker'
           python3 -B src/continuity.py --directory "$area"
           test -s "$area/analysis/continuity.html"
